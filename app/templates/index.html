@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>نقل الملفات</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f1;--card:#fff;--ink:#14302b;--accent:#0b7a66;--line:#c9d8d3}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c19;--card:#172a26;--ink:#e4f1ed;--accent:#35b89d;--line:#2c443e}}
+body{margin:0 auto;max-width:34rem;padding:1rem;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",Tahoma,sans-serif}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-block:1rem}
+h1{font-size:1.4rem}h2{font-size:1.05rem;margin:0 0 .5rem}
+button,.pick{background:var(--accent);color:var(--bg);border:0;border-radius:8px;padding:.5rem 1rem;font:inherit;cursor:pointer;display:inline-block}
+.row{display:flex;justify-content:space-between;gap:.5rem;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);padding:.5rem 0;overflow-wrap:anywhere}
+input[type=file]{position:absolute;opacity:0;width:1px}.pick:focus-within{outline:3px solid var(--ink)}
+progress{width:100%;accent-color:var(--accent)}a{color:var(--accent)}
+#qr{width:220px;background:#fff;display:block;margin:auto;border-radius:8px}
+[hidden]{display:none!important}
+</style></head><body>
+<h1>نقل الملفات</h1>
+<p id="msg">جارٍ الاتصال…</p>
+<section id="host" hidden>
+ <img id="qr" alt="رمز الاقتران">
+ <p>امسح الرمز بكاميرا الهاتف. استخدمه على شبكة تثق بها فقط، فالنقل غير مشفر.</p>
+ <label>عنوان الشبكة <select id="ips"></select></label>
+ <h2>الأجهزة</h2><div id="devices"></div>
+</section>
+<section id="send" hidden>
+ <label class="pick">اختر ملفات للإرسال<input id="pick" type="file" multiple></label>
+ <div id="queue"></div>
+</section>
+<section id="list" hidden><h2 id="title"></h2><div id="files"></div></section>
+<section id="got" hidden><h2>المستلمة من الهاتف</h2><p id="folder" dir="ltr"></p><div id="received"></div></section>
+<script>
+const $=id=>document.getElementById(id), H={'X-App':'1'}, CHUNK=4*1024*1024;
+let token;
+function el(tag,text){const e=document.createElement(tag);e.textContent=text||'';return e}
+function btn(text,fn){const b=el('button',text);b.onclick=fn;return b}
+function rows(box,items,make){box.replaceChildren(...items.map(i=>{const r=el('div');r.className='row';r.append(...make(i));return r}));if(!items.length)box.textContent='لا يوجد شيء بعد.'}
+const size=n=>n>1e9?(n/1e9).toFixed(2)+' GB':n>1e6?(n/1e6).toFixed(1)+' MB':Math.ceil(n/1e3)+' KB';
+function render(s){
+ const host=s.role==='host', ready=host||s.ok;
+ $('msg').textContent=ready?'':s.role==='phone'?'بانتظار الموافقة من الحاسوب…':'امسح رمز QR الظاهر على الحاسوب.';
+ $('host').hidden=!host;$('send').hidden=!ready;$('list').hidden=!ready;$('got').hidden=!host;
+ if(!ready)return;
+ $('title').textContent=host?'المشاركة مع الهاتف':'ملفات الحاسوب';
+ rows($('files'),s.files,f=>{const a=el(host?'span':'a',f.name);if(!host)a.href='/files/'+encodeURIComponent(f.name);return[a,el('small',size(f.size))]});
+ if(!host)return;
+ if(token!==s.token+s.ip){token=s.token+s.ip;$('qr').src='/qr.svg?'+encodeURIComponent(token)}
+ $('ips').replaceChildren(...s.ips.map(i=>new Option(i,i,false,i===s.ip)));
+ const act=(d,a)=>fetch(`/api/device/${d.id}/${a}`,{method:'POST',headers:H});
+ rows($('devices'),s.devices,d=>[el('span',d.name),...(d.ok?[]:[btn('موافقة',()=>act(d,'approve'))]),btn(d.ok?'قطع الاتصال':'رفض',()=>act(d,'remove'))]);
+ $('folder').textContent=s.folder;
+ rows($('received'),s.received,f=>[el('span',f.name),el('small',size(f.size))]);
+}
+$('ips').onchange=e=>fetch('/api/ip',{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify({ip:e.target.value})});
+new EventSource('/events').onmessage=e=>render(JSON.parse(e.data));
+
+function uid(f){let a=2166136261,b=5381;for(const c of `${f.name}|${f.size}|${f.lastModified}`){a=Math.imul(a^c.charCodeAt(0),16777619);b=Math.imul(b,33)^c.charCodeAt(0)}return (a>>>0).toString(36)+'-'+(b>>>0).toString(36)}
+let chain=Promise.resolve();
+$('pick').onchange=e=>{for(const f of e.target.files)add(f);e.target.value=''};
+function add(file){
+ const row=el('div'),bar=el('progress'),status=el('small','في الانتظار'),url='/api/upload/'+uid(file);
+ row.className='row';bar.max=file.size||1;bar.value=0;let ctl;
+ const retry=btn('إعادة المحاولة',()=>start()), stop=btn('إلغاء',async()=>{ctl.abort();status.textContent='أُلغي';stop.hidden=true;retry.hidden=false;setTimeout(()=>fetch(url,{method:'DELETE',headers:H}),500)});
+ row.append(el('span',file.name),status,retry,stop,bar);$('queue').append(row);
+ function start(){ctl=new AbortController();const signal=ctl.signal;retry.hidden=true;stop.hidden=false;status.textContent='في الانتظار';chain=chain.then(()=>send(signal))}
+ async function send(signal){
+  try{
+   if(signal.aborted)return;
+   let r=await fetch(url,{signal});if(!r.ok)throw r.status;
+   let {offset}=await r.json(),done=false;
+   while(!done){
+    r=await fetch(`${url}?offset=${offset}&size=${file.size}&name=${encodeURIComponent(file.name)}`,{method:'PUT',headers:H,body:file.slice(offset,offset+CHUNK),signal});
+    if(!r.ok&&r.status!==409)throw r.status;
+    ({offset,done}=await r.json());bar.value=offset;status.textContent=Math.floor(100*offset/(file.size||1))+'%';
+   }
+   status.textContent='اكتمل';stop.hidden=true;
+  }catch(err){if(signal.aborted)return;status.textContent=err===507?'المساحة لا تكفي':'انقطع النقل';retry.hidden=false;stop.hidden=false}
+ }
+ start();
+}
+</script></body></html>
